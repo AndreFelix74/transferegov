@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Carga da Equipe | Cozinha Solidária</title>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+
+<script src="common.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/apexcharts/3.45.1/apexcharts.min.js"></script>
+
+<style>
+  main{
+    display:flex; flex-direction:column; gap:20px;
+    padding: 20px clamp(16px,4vw,40px) 40px;
+  }
+  .tabela-carga{ width:100%; border-collapse:collapse; font-size:13px; }
+  .tabela-carga th{
+    text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:.06em;
+    color:var(--tinta-suave); font-weight:600; padding:8px 10px;
+    border-bottom:1px solid var(--linha);
+  }
+  .tabela-carga th.num, .tabela-carga td.num{ text-align:right; }
+  .tabela-carga td{ padding:9px 10px; border-bottom:1px solid var(--linha); }
+  .tabela-carga td.num{ font-family:"IBM Plex Mono"; }
+  .tabela-carga tbody.clicavel tr{ cursor:pointer; }
+  .tabela-carga tbody.clicavel tr:hover{ background:#fbf9f6; }
+  .tabela-carga tbody.clicavel tr.selecionada{ background:#f0ebe4; }
+  .tabela-carga tfoot td{ font-weight:600; border-top:2px solid var(--linha); }
+  .tabela-carga tr.destaque td{ color:var(--laranja); font-weight:600; }
+  .tabela-scroll{ overflow-x:auto; }
+  .etiqueta{
+    display:inline-block; font-size:10px; padding:1px 6px; margin-left:6px;
+    border:1px solid var(--linha); border-radius:10px; color:var(--tinta-suave);
+  }
+  .situacao-abaixo{ color:#a86a00; font-weight:600; }
+  .situacao-acima{ color:var(--laranja); font-weight:600; }
+  .nota{ font-size:12px; color:var(--tinta-suave); margin:8px 0 0; }
+  .aviso{
+    background:#fdecea; border:1px solid var(--laranja); color:var(--laranja);
+    border-radius:6px; padding:8px 12px; font-size:13px;
+  }
+  .barra-controles{ display:flex; align-items:center; gap:8px; justify-content:flex-end; margin-bottom:6px; font-size:12px; }
+  .barra-controles button, .btn-link{
+    border:none; background:none; color:var(--roxo); font-weight:600; cursor:pointer; font-size:12px;
+  }
+  .cabecalho-detalhe{ display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  details{ margin-top:10px; }
+  details summary{ cursor:pointer; font-weight:600; font-size:13px; }
+  details ul{ margin:8px 0 0; padding-left:20px; font-size:13px; }
+  .tooltip-carga{ padding:8px 10px; font-size:12px; line-height:1.5; }
+  .vazio{ color:var(--tinta-suave); font-size:13px; padding:8px 0; }
+</style>
+</head>
+<body>
+
+<header class="topo topo--toolbar">
+  <div class="topo-principal">
+    <a class="voltar-inicio" href="index.html">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+      Página inicial
+    </a>
+    <div class="titulo">
+      <h1>Carga da Equipe</h1>
+      <span class="subtitulo">Programa Cozinha Solidária · MDS</span>
+    </div>
+  </div>
+  <div class="status-atualizacao" id="status-atualizacao">
+    <span class="ponto"></span>
+    <span>carregando dados…</span>
+  </div>
+</header>
+
+<main id="principal">
+  <div id="aviso-invariante"></div>
+
+  <section class="cartao">
+    <h2>Indicadores</h2>
+    <div class="kpi-linha">
+      <div class="kpi"><div class="valor mono" id="kpi-fora">—</div><div class="rotulo" id="kpi-fora-rotulo">técnicas fora da faixa</div></div>
+      <div class="kpi"><div class="valor mono" id="kpi-razao">—</div><div class="rotulo">razão entre maior e menor índice</div></div>
+      <div class="kpi"><div class="valor mono" id="kpi-divididos">—</div><div class="rotulo">proponentes divididos entre pessoas</div></div>
+      <div class="kpi"><div class="valor mono" id="kpi-sem-tecnica">—</div><div class="rotulo">instrumentos ativos sem técnica</div></div>
+    </div>
+  </section>
+
+  <section class="cartao">
+    <h2>Índice de equilíbrio da carga</h2>
+    <div class="barra-controles">
+      <label for="ordenacao">Ordem:</label>
+      <select id="ordenacao" class="filtro-select">
+        <option value="nome">Alfabética</option>
+        <option value="indice">Ordenar por índice</option>
+      </select>
+    </div>
+    <div id="chart-indice"><div class="carregando">Carregando…</div></div>
+    <p class="nota">Pessoas com atribuição pontual (coordenação) não têm índice; seus instrumentos aparecem nos dados brutos.</p>
+  </section>
+
+  <section class="cartao">
+    <h2>Carga por pessoa</h2>
+    <div class="tabela-scroll">
+      <table class="tabela-carga">
+        <thead>
+          <tr>
+            <th>Pessoa</th><th>Papel</th><th class="num">Capacidade</th>
+            <th class="num">Formalização</th><th class="num">Execução</th><th class="num">Prestação de contas</th>
+            <th class="num">Cozinhas (ativas)</th><th class="num">Carga (pontos)</th>
+            <th class="num">Carga esperada</th><th class="num">Índice</th><th>Situação</th>
+          </tr>
+        </thead>
+        <tbody id="corpo-carga" class="clicavel"><tr><td colspan="11" class="carregando">Carregando…</td></tr></tbody>
+        <tfoot id="rodape-carga"></tfoot>
+      </table>
+    </div>
+
+    <div id="detalhe" hidden style="margin-top:20px">
+      <div class="cabecalho-detalhe">
+        <h2 id="detalhe-titulo" style="margin:0"></h2>
+        <button type="button" class="btn-link" id="limpar-selecao">limpar seleção</button>
+      </div>
+      <div class="tabela-scroll">
+        <table class="tabela-carga">
+          <thead>
+            <tr><th>Proponente</th><th>Código da EG</th><th>Nº TransfereGov / Proposta</th><th>Fase</th><th class="num">Cozinhas</th><th class="num">Carga</th></tr>
+          </thead>
+          <tbody id="corpo-detalhe"></tbody>
+          <tfoot id="rodape-detalhe"></tfoot>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="cartao">
+    <h2>Dados brutos — instrumentos por pessoa e fase</h2>
+    <div id="chart-instrumentos"></div>
+  </section>
+
+  <section class="cartao">
+    <h2>Dados brutos — cozinhas por pessoa</h2>
+    <div id="chart-cozinhas"></div>
+  </section>
+
+  <section class="cartao">
+    <h2>Conferência dos dados</h2>
+    <div id="conferencia"></div>
+  </section>
+
+  <section class="cartao">
+    <h2>Como a carga é calculada</h2>
+    <details open id="metodologia"><summary>Mostrar / ocultar</summary><div id="metodologia-corpo"></div></details>
+  </section>
+</main>
+
+<script>
+const PHASE_LABELS = {
+  formalizacao: "Formalização",
+  execucao: "Execução",
+  prestacao: "Prestação de contas",
+  encerrado: "Encerrado",
+  nao_localizado: "Não localizado",
+};
+const PHASE_COLORS = { formalizacao: BRAND_COLORS.amarelo, execucao: BRAND_COLORS.roxo, prestacao: BRAND_COLORS.verde };
+const ACTIVE_PHASES = ["formalizacao", "execucao", "prestacao"];
+
+let result = null;
+let currentParams = null;
+let selectedKey = null;
+let charts = [];
+
+const fmt = (n, d = 1) => Number(n).toLocaleString("pt-BR", { maximumFractionDigits: d });
+const esc = escapeHtml;
+const pct = (index) => `${Math.round(index * 100)}%`;
+
+function buildSigMaps(assignment) {
+  return {
+    technicianByConvenio: assignment.byConvenio,
+    egCodeByConvenio: assignment.egCodeByConvenio,
+    legalRepresentativeByConvenio: assignment.legalRepresentativeByConvenio,
+    legalRepresentativePhoneByConvenio: assignment.legalRepresentativePhoneByConvenio,
+    legalRepresentativeEmailByConvenio: assignment.legalRepresentativeEmailByConvenio,
+    focalPointByConvenio: assignment.focalPointByConvenio,
+    focalPointPhoneByConvenio: assignment.focalPointPhoneByConvenio,
+    focalPointEmailByConvenio: assignment.focalPointEmailByConvenio,
+    egAddressByConvenio: assignment.egAddressByConvenio,
+    technicianByProposal: assignment.technicianByProposal,
+    egCodeByProposal: assignment.egCodeByProposal,
+    legalRepresentativeByProposal: assignment.legalRepresentativeByProposal,
+    legalRepresentativePhoneByProposal: assignment.legalRepresentativePhoneByProposal,
+    legalRepresentativeEmailByProposal: assignment.legalRepresentativeEmailByProposal,
+    focalPointByProposal: assignment.focalPointByProposal,
+    focalPointPhoneByProposal: assignment.focalPointPhoneByProposal,
+    focalPointEmailByProposal: assignment.focalPointEmailByProposal,
+    egAddressByProposal: assignment.egAddressByProposal,
+    seiByProposal: assignment.seiByProposal,
+  };
+}
+
+function showError(message) {
+  setStatusDot("#status-atualizacao", "falha ao carregar os dados", true);
+  document.getElementById("principal").innerHTML =
+    `<section class="cartao"><p class="erro">${esc(message)}</p></section>`;
+}
+
+function loadData() {
+  Promise.all([
+    parseCsv(CSV_URL),
+    parseCsv(CSV_URL_SIG_PCS, { header: false }),
+    loadValorExecutadoMap(),
+    loadTeam(),
+    loadLoadParameters(),
+  ])
+    .then(([convenios, assignments, executedValueByConvenio, team, params]) => {
+      if (!convenios.length) {
+        setStatusDot("#status-atualizacao", "planilha retornou sem linhas", true);
+        return;
+      }
+      if (!assignments.length) {
+        setStatusDot("#status-atualizacao", "aba SIG_PCS retornou sem linhas", true);
+        return;
+      }
+      const assignment = buildTechnicianAssignment(assignments);
+      const sigMaps = buildSigMaps(assignment);
+      const rows = convenios.map((r) => transformConvenioRow(r, executedValueByConvenio, sigMaps));
+      currentParams = params;
+      result = computeTeamLoad({ rows, assignment, team, params });
+      setStatusDot("#status-atualizacao", `atualizado às ${new Date().toLocaleString("pt-BR")}`, false);
+      renderAll();
+    })
+    .catch((err) => {
+      console.error(err);
+      const detail = err && err.message && /Parametros_Carga/.test(err.message)
+        ? err.message
+        : "Não foi possível carregar os dados. Verifique se a planilha está publicamente compartilhada e se as abas Tecnicas e Parametros_Carga existem.";
+      showError(detail);
+    });
+}
+
+/* ---------- ordenação ---------- */
+
+function visiblePeople() {
+  // Técnicas no balanceamento sempre aparecem; demais só se tiverem instrumentos.
+  return result.people.filter((p) => p.balanced || p.instruments.length > 0);
+}
+
+function sortedPeople(list) {
+  const byName = (a, b) => a.name.localeCompare(b.name, "pt-BR");
+  if (document.getElementById("ordenacao").value === "indice") {
+    return [...list].sort((a, b) => {
+      if (a.index === null && b.index === null) return byName(a, b);
+      if (a.index === null) return 1;
+      if (b.index === null) return -1;
+      return b.index - a.index || byName(a, b);
+    });
+  }
+  return [...list].sort(byName);
+}
+
+/* ---------- renderização ---------- */
+
+function renderAll() {
+  renderWarnings();
+  renderKpis();
+  renderCharts();
+  renderTable();
+  renderDetail();
+  renderConference();
+  renderMethod();
+}
+
+function renderWarnings() {
+  document.getElementById("aviso-invariante").innerHTML = result.invariantOk ? "" :
+    `<div class="aviso">Atenção: as somas da conferência não batem com as linhas da SIG_PCS. Veja a seção “Conferência dos dados”.</div>`;
+}
+
+function renderKpis() {
+  const balanced = result.people.filter((p) => p.balanced && p.index !== null);
+  const out = balanced.filter((p) => p.status !== "na_faixa").length;
+  document.getElementById("kpi-fora").textContent = `${out} de ${result.people.filter((p) => p.balanced).length}`;
+  const idx = balanced.map((p) => p.index);
+  const min = Math.min(...idx);
+  const max = Math.max(...idx);
+  const razaoEl = document.getElementById("kpi-razao");
+  razaoEl.removeAttribute("title");
+  if (idx.length && min > 0) {
+    razaoEl.textContent = `${fmt(max / min)}×`;
+  } else {
+    razaoEl.textContent = "—";
+    if (idx.length) razaoEl.title = "Há técnica sem carga atribuída";
+  }
+  document.getElementById("kpi-divididos").textContent = result.splitProponents.length;
+  document.getElementById("kpi-sem-tecnica").textContent = result.totals.withoutTechnician;
+}
+
+function destroyCharts() {
+  charts.forEach((c) => c.destroy());
+  charts = [];
+}
+
+function baseBar(height, categories) {
+  return {
+    chart: { type: "bar", height, toolbar: { show: false }, fontFamily: "IBM Plex Sans, sans-serif" },
+    plotOptions: { bar: { horizontal: true, barHeight: "65%" } },
+    xaxis: { categories },
+    grid: { borderColor: "#e8e2d9" },
+  };
+}
+
+function renderCharts() {
+  destroyCharts();
+  const list = sortedPeople(visiblePeople());
+  const bal = sortedPeople(result.people.filter((p) => p.balanced));
+  const rowH = 34;
+
+  // 3.2 índice de equilíbrio
+  const el = document.getElementById("chart-indice");
+  const withIndex = bal.filter((p) => p.index !== null);
+  if (!withIndex.length) {
+    el.innerHTML = `<p class="vazio">Sem técnicas com carga esperada para calcular o índice.</p>`;
+  } else {
+    el.innerHTML = "";
+    const values = withIndex.map((p) => p.index * 100);
+    const maxX = Math.max(130, Math.ceil((Math.max(...values) * 1.1) / 10) * 10);
+    const colors = withIndex.map((p) => p.status === "abaixo" ? BRAND_COLORS.amarelo
+      : p.status === "acima" ? BRAND_COLORS.laranja : "#8a7a9b");
+    const opts = baseBar(withIndex.length * rowH + 80, withIndex.map((p) => p.name));
+    const chart = new ApexCharts(el, {
+      ...opts,
+      series: [{ name: "Índice", data: values }],
+      colors,
+      plotOptions: { bar: { horizontal: true, distributed: true, barHeight: "65%" } },
+      legend: { show: false },
+      dataLabels: { enabled: true, formatter: (v) => `${Math.round(v)}%` },
+      xaxis: { ...opts.xaxis, min: 0, max: maxX, labels: { formatter: (v) => `${Math.round(v)}%` } },
+      annotations: {
+        xaxis: [
+          { x: 100 * (1 - LOAD_TOLERANCE), x2: 100 * (1 + LOAD_TOLERANCE), fillColor: "#69438c", opacity: 0.1 },
+          {
+            x: 100, borderColor: "#2b2530", strokeDashArray: 4,
+            label: { text: "alvo", borderColor: "#2b2530", style: { color: "#fff", background: "#2b2530" }, orientation: "horizontal" },
+          },
+        ],
+      },
+      tooltip: {
+        custom: ({ dataPointIndex }) => {
+          const p = withIndex[dataPointIndex];
+          const kitchens = p.kitchens.formalizacao + p.kitchens.execucao + p.kitchens.prestacao;
+          const ins = p.counts.formalizacao + p.counts.execucao + p.counts.prestacao;
+          return `<div class="tooltip-carga"><strong>${esc(p.name)}</strong><br>
+            Índice: ${pct(p.index)}<br>Carga: ${fmt(p.load.total)} pontos<br>
+            Carga esperada: ${fmt(p.expectedLoad)} pontos<br>
+            Instrumentos ativos: ${ins}<br>Cozinhas: ${fmt(kitchens)}</div>`;
+        },
+      },
+    });
+    chart.render();
+    charts.push(chart);
+  }
+
+  // 3.4 e 3.5 dados brutos
+  const stacked = (selector, valueOf, formatter) => {
+    const target = document.getElementById(selector);
+    if (!list.length) { target.innerHTML = `<p class="vazio">Sem dados.</p>`; return; }
+    const opts = baseBar(list.length * rowH + 100, list.map((p) => p.name));
+    const chart = new ApexCharts(target, {
+      ...opts,
+      chart: { ...opts.chart, stacked: true },
+      series: ACTIVE_PHASES.map((ph) => ({ name: PHASE_LABELS[ph], data: list.map((p) => valueOf(p, ph)) })),
+      colors: ACTIVE_PHASES.map((ph) => PHASE_COLORS[ph]),
+      dataLabels: { enabled: true, formatter: (v) => (v ? formatter(v) : "") },
+      legend: { position: "top", horizontalAlign: "left" },
+      xaxis: { ...opts.xaxis, min: 0, labels: { formatter: (v) => formatter(v) } },
+      tooltip: { y: { formatter: (v) => formatter(v) } },
+    });
+    chart.render();
+    charts.push(chart);
+  };
+  stacked("chart-instrumentos", (p, ph) => p.counts[ph], (v) => fmt(v, 0));
+  stacked("chart-cozinhas", (p, ph) => p.kitchens[ph], (v) => fmt(v, 1));
+}
+
+function renderTable() {
+  const list = sortedPeople(visiblePeople());
+  const body = document.getElementById("corpo-carga");
+  const tot = { formalizacao: 0, execucao: 0, prestacao: 0, kitchens: 0, load: 0 };
+  body.innerHTML = list.map((p) => {
+    const kitchens = p.kitchens.formalizacao + p.kitchens.execucao + p.kitchens.prestacao;
+    tot.formalizacao += p.counts.formalizacao;
+    tot.execucao += p.counts.execucao;
+    tot.prestacao += p.counts.prestacao;
+    tot.kitchens += kitchens;
+    tot.load += p.load.total;
+    const papel = p.role === "coordenacao" ? "Atribuição pontual" : "Técnica";
+    const tags = (p.active ? "" : `<span class="etiqueta">inativa</span>`)
+      + (p.inTeamSheet ? "" : `<span class="etiqueta">fora da aba Tecnicas</span>`);
+    const situacao = p.status === "abaixo" ? `<span class="situacao-abaixo">Abaixo da faixa</span>`
+      : p.status === "acima" ? `<span class="situacao-acima">Acima da faixa</span>`
+      : p.status === "na_faixa" ? "Na faixa" : "—";
+    return `<tr data-key="${esc(p.key)}" class="${p.key === selectedKey ? "selecionada" : ""}">
+      <td>${esc(p.name)}${tags}</td><td>${papel}</td>
+      <td class="num">${fmt(p.capacity, 2)}</td>
+      <td class="num">${p.counts.formalizacao}</td><td class="num">${p.counts.execucao}</td><td class="num">${p.counts.prestacao}</td>
+      <td class="num">${fmt(kitchens)}</td><td class="num">${fmt(p.load.total)}</td>
+      <td class="num">${p.expectedLoad === null ? "—" : fmt(p.expectedLoad)}</td>
+      <td class="num">${p.index === null ? "—" : pct(p.index)}</td>
+      <td>${situacao}</td></tr>`;
+  }).join("") || `<tr><td colspan="11" class="vazio">Nenhuma pessoa com instrumentos.</td></tr>`;
+  document.getElementById("rodape-carga").innerHTML = `<tr>
+    <td>Total</td><td></td><td></td>
+    <td class="num">${tot.formalizacao}</td><td class="num">${tot.execucao}</td><td class="num">${tot.prestacao}</td>
+    <td class="num">${fmt(tot.kitchens)}</td><td class="num">${fmt(tot.load)}</td>
+    <td></td><td></td><td></td></tr>`;
+}
+
+function renderDetail() {
+  const panel = document.getElementById("detalhe");
+  const person = selectedKey ? result.people.find((p) => p.key === selectedKey) : null;
+  if (!person) { panel.hidden = true; return; }
+  panel.hidden = false;
+  document.getElementById("detalhe-titulo").textContent = `Detalhamento — ${person.name}`;
+  let sumK = 0;
+  let sumL = 0;
+  const body = document.getElementById("corpo-detalhe");
+  body.innerHTML = person.instruments.map((i) => {
+    sumK += ACTIVE_PHASES.includes(i.phase) ? i.kitchens : 0;
+    sumL += i.load;
+    const conta = ACTIVE_PHASES.includes(i.phase)
+      ? `${fmt(currentParams[i.phase].perInstrument)} + ${fmt(currentParams[i.phase].perKitchen)} × ${fmt(i.kitchens)} = ${fmt(i.load)}`
+      : "0";
+    return `<tr><td>${esc(i.proponent)}</td><td>${esc(i.egCode || "—")}</td><td class="num" style="text-align:left">${esc(i.number)}</td>
+      <td>${PHASE_LABELS[i.phase]}</td><td class="num">${fmt(i.kitchens)}</td><td class="num">${conta}</td></tr>`;
+  }).join("");
+  document.getElementById("rodape-detalhe").innerHTML =
+    `<tr><td>Soma</td><td></td><td></td><td></td><td class="num">${fmt(sumK)}</td><td class="num">${fmt(sumL)}</td></tr>`;
+}
+
+function renderConference() {
+  const t = result.totals;
+  const bp = t.byPhase;
+  const au = result.sigPcsAudit;
+  const unique = t.assignedInSigPcs;
+  const phaseSum = Object.values(bp).reduce((a, b) => a + b, 0);
+  const rowsSum = result.rowsSum;
+  const numRow = (label, value, cls = "") => `<tr class="${cls}"><td>${label}</td><td class="num">${value}</td></tr>`;
+  const list = (items, render, empty) => items.length
+    ? `<ul>${items.map(render).join("")}</ul>` : `<p class="vazio">${empty}</p>`;
+  const sumRow = (label, sum, expected) => {
+    const bad = sum !== expected;
+    return numRow(label, bad ? `${sum} (≠ ${expected})` : sum, bad ? "destaque" : "");
+  };
+  document.getElementById("conferencia").innerHTML = `
+    <table class="tabela-carga" style="max-width:560px">
+      <thead><tr><th>Item</th><th class="num">Quantidade</th></tr></thead>
+      <tbody>
+        ${numRow("Linhas de dados na SIG_PCS", au.dataRows)}
+        ${numRow("Linhas ignoradas (proposta inválida)", au.ignoredInvalid.length)}
+        ${numRow("Linhas sem técnica", au.withoutTechnician.length)}
+        ${numRow("Linhas duplicadas", au.duplicates.length)}
+        ${numRow("Instrumentos únicos atribuídos", unique)}
+        ${sumRow("Soma (ignoradas + sem técnica + duplicadas + únicos)", rowsSum, au.dataRows)}
+        ${numRow("Em formalização", bp.formalizacao)}
+        ${numRow("Em execução", bp.execucao)}
+        ${numRow("Em prestação de contas", bp.prestacao)}
+        ${numRow("Encerrados (não contam carga)", bp.encerrado)}
+        ${numRow("Não localizados na view_convenio", bp.nao_localizado)}
+        ${sumRow("Soma por fase", phaseSum, unique)}
+      </tbody>
+    </table>
+    <details><summary>Linhas ignoradas — proposta inválida (${au.ignoredInvalid.length})</summary>
+      ${list(au.ignoredInvalid, (i) => `<li>Linha ${i.line}: proposta "${esc(i.rawProposal)}"</li>`, "Nenhuma.")}</details>
+    <details><summary>Linhas sem técnica (${au.withoutTechnician.length})</summary>
+      ${list(au.withoutTechnician, (i) => `<li>Linha ${i.line}: ${esc(i.number)}</li>`, "Nenhuma.")}</details>
+    <details><summary>Linhas duplicadas (${au.duplicates.length})</summary>
+      ${list(au.duplicates, (i) => `<li>Linha ${i.line}: ${esc(i.number)} — técnica na linha repetida: ${esc(i.technician || "(vazio)")}; técnica considerada (primeira ocorrência): ${esc(i.firstTechnician || "(vazio)")}</li>`, "Nenhuma.")}</details>
+    <details><summary>Instrumentos não localizados (${result.notFound.length})</summary>
+      ${list(result.notFound, (i) => `<li>${esc(i.number)} — ${esc(i.technician)}</li>`, "Nenhum.")}</details>
+    <details><summary>Instrumentos ativos sem técnica (${result.withoutTechnicianList.length})</summary>
+      ${list(result.withoutTechnicianList, (i) => `<li>${esc(i.proponent)} — ${esc(i.number)} (${PHASE_LABELS[i.phase]})</li>`, "Nenhum.")}</details>
+    <details><summary>Pessoas da SIG_PCS ausentes da aba Tecnicas (${result.missingFromTeam.length})</summary>
+      ${list(result.missingFromTeam, (p) => `<li>${esc(p.name)} — ${p.instruments.length} instrumento(s); tratada como técnica com capacidade 1</li>`, "Nenhuma.")}</details>
+    <details><summary>Pessoas com capacidade inválida (${result.capacityFallback.length})</summary>
+      ${list(result.capacityFallback, (p) => `<li>${esc(p.name)} — capacidade vazia ou inválida na aba Tecnicas; usado 1</li>`, "Nenhuma.")}</details>
+    <details><summary>Pessoas inativas com instrumentos (${result.inactiveWithInstruments.length})</summary>
+      ${list(result.inactiveWithInstruments, (p) => `<li>${esc(p.name)} — ${p.instruments.length} instrumento(s); fora do balanceamento</li>`, "Nenhuma.")}</details>
+    <details><summary>Proponentes divididos entre pessoas (${result.splitProponents.length})</summary>
+      ${list(result.splitProponents, (g) => `<li>${esc(g.proponent)}${g.egCode ? ` (${esc(g.egCode)})` : ""}: ${g.people.map((x) => `${esc(x.name)} (${x.count})`).join(", ")}</li>`, "Nenhum.")}</details>`;
+}
+
+function renderMethod() {
+  const pr = currentParams;
+  const tol = Math.round(LOAD_TOLERANCE * 100);
+  document.getElementById("metodologia-corpo").innerHTML = `
+    <p>Carga do instrumento = peso da fase + peso por cozinha × cozinhas.</p>
+    <table class="tabela-carga" style="max-width:520px">
+      <thead><tr><th>Fase</th><th class="num">Peso por instrumento</th><th class="num">Peso por cozinha</th></tr></thead>
+      <tbody>${ACTIVE_PHASES.map((ph) => `<tr><td>${PHASE_LABELS[ph]}</td><td class="num">${fmt(pr[ph].perInstrument, 2)}</td><td class="num">${fmt(pr[ph].perKitchen, 2)}</td></tr>`).join("")}</tbody>
+    </table>
+    <p>Carga esperada = média da equipe no balanceamento × capacidade (média atual: ${fmt(result.target, 2)} pontos por unidade de capacidade).</p>
+    <p>Índice = carga ÷ carga esperada. Faixa de equilíbrio: ${100 - tol}% a ${100 + tol}%.</p>
+    <p>Pessoas com papel Coordenação têm atribuição pontual: seus instrumentos são exibidos, mas não entram na média nem recebem índice.</p>
+    <p>Instrumentos encerrados e não localizados não contam carga. Pesos definidos na aba
+      <a href="${SHEET_URL_PARAMETROS_CARGA}" target="_blank" rel="noopener">Parametros_Carga</a> da planilha.</p>`;
+}
+
+/* ---------- eventos ---------- */
+
+document.getElementById("ordenacao").addEventListener("change", () => {
+  if (!result) return;
+  renderCharts();
+  renderTable();
+});
+document.getElementById("corpo-carga").addEventListener("click", (e) => {
+  const tr = e.target.closest("tr[data-key]");
+  if (!tr) return;
+  selectedKey = tr.dataset.key;
+  renderTable();
+  renderDetail();
+});
+document.getElementById("limpar-selecao").addEventListener("click", () => {
+  selectedKey = null;
+  renderTable();
+  renderDetail();
+});
+
+loadData();
+</script>
+</body>
+</html>
