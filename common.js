@@ -19,6 +19,15 @@ const CSV_URL_SIG_PCS =
 const SHEET_URL_SIG_PCS =
   `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit#gid=${GID_SIG_PCS}`;
 
+/** Abas de carga da equipe (cabeçalho na linha 1). */
+const CSV_URL_TECNICAS = `${csvUrlForSheet("Tecnicas")}&headers=1`;
+const CSV_URL_PARAMETROS_CARGA = `${csvUrlForSheet("Parametros_Carga")}&headers=1`;
+// Sem gid conhecido da aba Parametros_Carga: abre a planilha; informe o gid aqui para abrir direto na aba.
+const SHEET_URL_PARAMETROS_CARGA = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit`;
+
+/** Tolerância da faixa de equilíbrio do índice de carga (±10%). */
+const LOAD_TOLERANCE = 0.10;
+
 const CSV_URL_PAGAMENTO =
   `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent("pagamento")}`;
 const CSV_URL_PAGAMENTO_TRIBUTO =
@@ -558,24 +567,38 @@ function buildTechnicianAssignment(rows, sigHeaders = SIG_PCS_COLUMNS) {
   const focalPointEmailByProposal = {};
   const egAddressByProposal = {};
   const seiByProposal = {};
+  const kitchenQuantityByProposal = {};
   const seenProposals = new Set();
+  const seenConvenios = new Set();
+  const firstTechnicianByKey = {};
+  const sigPcsAudit = { dataRows: 0, ignoredInvalid: [], withoutTechnician: [], duplicates: [] };
 
   for (const [index, row] of rows.slice(1).entries()) {
+    const sheetLine = index + 2;
+    if (!row.some((cell) => String(cell ?? "").trim() !== "")) continue;
+    sigPcsAudit.dataRows += 1;
     const nr = String(row[sigColumns.convenio] || "").trim();
     if (!nr) {
-      const sheetLine = index + 2;
       const rawProposal = row[sigColumns.proposal];
       const proposal = normalizeProposalNumber(rawProposal);
       if (!proposal) {
         console.warn(`SIG_PCS linha ${sheetLine}: sem Nº TransfereGov e com proposta inválida ou vazia ("${rawProposal ?? ""}"); linha ignorada.`);
+        sigPcsAudit.ignoredInvalid.push({ line: sheetLine, rawProposal: String(rawProposal ?? "") });
         continue;
       }
+      const technician = String(row[sigColumns.technician] || "").trim();
       if (seenProposals.has(proposal)) {
-        console.warn(`SIG_PCS linha ${sheetLine}: proposta ${proposal} repetida; prevalece a última linha.`);
+        console.warn(`SIG_PCS linha ${sheetLine}: proposta ${proposal} repetida; prevalece a primeira linha.`);
+        sigPcsAudit.duplicates.push({
+          line: sheetLine, number: proposal, technician,
+          firstTechnician: firstTechnicianByKey[`P:${proposal}`] || "",
+        });
+        continue;
       }
       seenProposals.add(proposal);
+      firstTechnicianByKey[`P:${proposal}`] = technician;
 
-      const technician = String(row[sigColumns.technician] || "").trim();
+      if (!technician) sigPcsAudit.withoutTechnician.push({ line: sheetLine, number: proposal });
       if (technician) {
         technicianByProposal[proposal] = technician;
         if (!proposalsByTechnician[technician]) proposalsByTechnician[technician] = [];
@@ -592,10 +615,25 @@ function buildTechnicianAssignment(rows, sigHeaders = SIG_PCS_COLUMNS) {
       setConvenioField(egAddressByProposal, proposal, row[sigColumns.egAddress]);
       const sei = String(row[sigColumns.sei] || "").trim();
       if (sei) seiByProposal[proposal] = normalizeProcessNumber(sei);
+
+      const proposalKitchens = parseLocaleNumber(row[sigColumns.kitchenQuantity]);
+      if (proposalKitchens !== null) kitchenQuantityByProposal[proposal] = proposalKitchens;
       continue;
     }
 
     const technician = String(row[sigColumns.technician] || "").trim();
+    if (seenConvenios.has(nr)) {
+      console.warn(`SIG_PCS linha ${sheetLine}: convênio ${nr} repetido; prevalece a primeira linha.`);
+      sigPcsAudit.duplicates.push({
+        line: sheetLine, number: nr, technician,
+        firstTechnician: firstTechnicianByKey[`C:${nr}`] || "",
+      });
+      continue;
+    }
+    seenConvenios.add(nr);
+    firstTechnicianByKey[`C:${nr}`] = technician;
+    if (!technician) sigPcsAudit.withoutTechnician.push({ line: sheetLine, number: nr });
+
     if (technician) {
       byConvenio[nr] = technician;
       if (!byTechnician[technician]) byTechnician[technician] = [];
@@ -640,6 +678,8 @@ function buildTechnicianAssignment(rows, sigHeaders = SIG_PCS_COLUMNS) {
     focalPointEmailByProposal,
     egAddressByProposal,
     seiByProposal,
+    kitchenQuantityByProposal,
+    sigPcsAudit,
   };
 }
 
@@ -1014,4 +1054,282 @@ function setStatusBanner(selector, message, kind) {
 function setStatusDot(selector, message, hasError) {
   const el = document.querySelector(selector);
   el.innerHTML = `<span class="ponto${hasError ? " erro" : ""}"></span><span>${message}</span>`;
+}
+
+/* --- 9. Carga da equipe --- */
+
+/** Aceita 0.5, 0,5, 1.234,5 e 1,234.5. Retorna null quando não for número. */
+function parseLocaleNumber(value) {
+  let text = String(value ?? "").replace(/\s/g, "");
+  if (!text || !/^[+-]?[\d.,]+$/.test(text)) return null;
+  const lastDot = text.lastIndexOf(".");
+  const lastComma = text.lastIndexOf(",");
+  if (lastDot >= 0 && lastComma >= 0) {
+    const decimal = lastDot > lastComma ? "." : ",";
+    const thousands = decimal === "." ? "," : ".";
+    text = text.split(thousands).join("").replace(decimal, ".");
+  } else if (lastComma >= 0) {
+    text = text.replace(",", ".");
+  }
+  const n = Number(text);
+  return Number.isFinite(n) ? n : null;
+}
+
+function normalizePersonName(value) {
+  return String(value ?? "")
+    .trim()
+    .toUpperCase()
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+/g, " ");
+}
+
+/** Lê o campo de uma linha de CSV comparando o cabeçalho normalizado (sem acento/caixa). */
+function getFieldByNormalizedHeader(row, header) {
+  const wanted = normalizePersonName(header);
+  for (const key of Object.keys(row)) {
+    if (normalizePersonName(key) === wanted) return row[key];
+  }
+  return undefined;
+}
+
+/** Data dd/mm/aaaa (ou ISO) → Date à meia-noite; null se vazia/inválida. */
+function parseTeamDate(value) {
+  const parts = parseDateParts(value);
+  if (parts) return new Date(parts.y, parts.mo - 1, parts.d);
+  return parseDate(value);
+}
+
+async function loadTeam() {
+  const rows = await parseCsv(CSV_URL_TECNICAS);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const team = new Map();
+  for (const row of rows) {
+    const name = String(getFieldByNormalizedHeader(row, "Nome") ?? "").trim();
+    if (!name) continue;
+
+    let capacity = parseLocaleNumber(getFieldByNormalizedHeader(row, "Capacidade"));
+    let capacityFallback = false;
+    if (capacity === null || capacity <= 0) {
+      capacityFallback = true;
+      console.warn(`Tecnicas: capacidade inválida ou vazia para "${name}"; usando 1.`);
+      capacity = 1;
+    }
+    const role = normalizePersonName(getFieldByNormalizedHeader(row, "Papel")) === "COORDENACAO"
+      ? "coordenacao" : "tecnica";
+    const start = parseTeamDate(getFieldByNormalizedHeader(row, "Início"));
+    const end = parseTeamDate(getFieldByNormalizedHeader(row, "Fim"));
+    const active = !((start && start > today) || (end && end < today));
+    team.set(normalizePersonName(name), { name, capacity, capacityFallback, role, start, end, active });
+  }
+  return team;
+}
+
+async function loadLoadParameters() {
+  const rows = await parseCsv(CSV_URL_PARAMETROS_CARGA);
+  const phaseByName = {
+    FORMALIZACAO: "formalizacao",
+    EXECUCAO: "execucao",
+    "PRESTACAO DE CONTAS": "prestacao",
+  };
+  const params = {};
+  for (const row of rows) {
+    const key = phaseByName[normalizePersonName(getFieldByNormalizedHeader(row, "Fase"))];
+    if (!key) continue;
+    const perInstrument = parseLocaleNumber(getFieldByNormalizedHeader(row, "Peso por instrumento"));
+    const perKitchen = parseLocaleNumber(getFieldByNormalizedHeader(row, "Peso por cozinha"));
+    if (perInstrument === null || perKitchen === null) {
+      throw new Error(`Parametros_Carga: peso inválido ou vazio para a fase "${getFieldByNormalizedHeader(row, "Fase")}".`);
+    }
+    params[key] = { perInstrument, perKitchen };
+  }
+  const labels = { formalizacao: "Formalização", execucao: "Execução", prestacao: "Prestação de contas" };
+  for (const key of Object.keys(labels)) {
+    if (!params[key]) throw new Error(`Parametros_Carga: fase "${labels[key]}" não encontrada.`);
+  }
+  return params;
+}
+
+function instrumentPhase(row) {
+  if (isProposalInFormalization(row)) return "formalizacao";
+  if (hasConvenio(row) && isInExecution(row.status)) return "execucao";
+  if (hasConvenio(row) && isInAccountability(row.status)) return "prestacao";
+  return "encerrado";
+}
+
+const ACTIVE_LOAD_PHASES = ["formalizacao", "execucao", "prestacao"];
+
+function computeTeamLoad({ rows, assignment, team, params }) {
+  const rowByConvenio = new Map();
+  const rowByProposal = new Map();
+  for (const row of rows) {
+    if (hasConvenio(row)) rowByConvenio.set(row.convenioNumber, row);
+    const proposal = normalizeProposalNumber(row.proposalNumber);
+    if (proposal && (!rowByProposal.has(proposal) || !hasConvenio(row))) rowByProposal.set(proposal, row);
+  }
+
+  const people = new Map();
+  const ensurePerson = (name) => {
+    const key = normalizePersonName(name);
+    if (!people.has(key)) {
+      const member = team.get(key);
+      people.set(key, {
+        key,
+        name: member ? member.name : name,
+        role: member ? member.role : "tecnica",
+        capacity: member ? member.capacity : 1,
+        capacityFallback: member ? !!member.capacityFallback : false,
+        active: member ? member.active : true,
+        inTeamSheet: !!member,
+        counts: { formalizacao: 0, execucao: 0, prestacao: 0, encerrado: 0, nao_localizado: 0 },
+        kitchens: { formalizacao: 0, execucao: 0, prestacao: 0 },
+        load: { formalizacao: 0, execucao: 0, prestacao: 0, total: 0 },
+        instruments: [],
+        balanced: false,
+        expectedLoad: null,
+        index: null,
+        status: null,
+      });
+    }
+    return people.get(key);
+  };
+  for (const member of team.values()) ensurePerson(member.name);
+
+  const byPhase = { formalizacao: 0, execucao: 0, prestacao: 0, encerrado: 0, nao_localizado: 0 };
+  const notFound = [];
+  let assignedInSigPcs = 0;
+
+  const addInstrument = (technician, kind, number, row, rawKitchens) => {
+    const person = ensurePerson(technician);
+    assignedInSigPcs += 1;
+    const phase = row ? instrumentPhase(row) : "nao_localizado";
+    const kitchens = Number.isFinite(rawKitchens) ? rawKitchens : 0;
+    let load = 0;
+    if (ACTIVE_LOAD_PHASES.includes(phase)) {
+      load = params[phase].perInstrument + params[phase].perKitchen * kitchens;
+      person.kitchens[phase] += kitchens;
+      person.load[phase] += load;
+      person.load.total += load;
+    }
+    person.counts[phase] += 1;
+    byPhase[phase] += 1;
+    const instrument = {
+      proponent: row ? row.proponent : "(não localizado)",
+      egCode: (row && row.egCode) || "",
+      number,
+      kind,
+      phase,
+      kitchens,
+      load,
+    };
+    person.instruments.push(instrument);
+    if (!row) notFound.push({ ...instrument, technician: person.name });
+  };
+
+  for (const [technician, list] of Object.entries(assignment.byTechnician || {})) {
+    for (const nr of list) {
+      const row = rowByConvenio.get(nr) || null;
+      const qty = assignment.kitchenQuantityByConvenio ? assignment.kitchenQuantityByConvenio[nr] : undefined;
+      addInstrument(technician, "convenio", nr, row, qty);
+    }
+  }
+  for (const [technician, list] of Object.entries(assignment.proposalsByTechnician || {})) {
+    for (const proposal of list) {
+      const row = rowByProposal.get(proposal) || null;
+      const qty = assignment.kitchenQuantityByProposal ? assignment.kitchenQuantityByProposal[proposal] : undefined;
+      addInstrument(technician, "proposta", proposal, row, qty);
+    }
+  }
+
+  // Instrumentos em fase ativa sem técnica na SIG_PCS.
+  const withoutTechnicianList = [];
+  for (const row of rows) {
+    const phase = instrumentPhase(row);
+    if (!ACTIVE_LOAD_PHASES.includes(phase)) continue;
+    if (row.technician) continue;
+    withoutTechnicianList.push({
+      proponent: row.proponent,
+      egCode: row.egCode || "",
+      number: hasConvenio(row) ? row.convenioNumber : (normalizeProposalNumber(row.proposalNumber) || row.proposalNumber || "—"),
+      phase,
+    });
+  }
+
+  // Balanceamento.
+  const all = [...people.values()];
+  let totalLoad = 0;
+  let totalCapacity = 0;
+  for (const p of all) {
+    p.balanced = p.role === "tecnica" && p.active === true;
+    if (p.balanced) {
+      totalLoad += p.load.total;
+      totalCapacity += p.capacity;
+    }
+  }
+  const target = totalCapacity > 0 ? totalLoad / totalCapacity : 0;
+  for (const p of all) {
+    if (!p.balanced) continue;
+    p.expectedLoad = target * p.capacity;
+    if (p.expectedLoad > 0) {
+      p.index = p.load.total / p.expectedLoad;
+      p.status = p.index < 1 - LOAD_TOLERANCE ? "abaixo"
+        : p.index > 1 + LOAD_TOLERANCE ? "acima" : "na_faixa";
+    }
+  }
+
+  // Proponentes divididos entre pessoas (apenas instrumentos em fase ativa).
+  const groups = new Map();
+  for (const p of all) {
+    for (const ins of p.instruments) {
+      if (!ACTIVE_LOAD_PHASES.includes(ins.phase)) continue;
+      const key = ins.egCode ? `EG:${ins.egCode}` : `NM:${normalizePersonName(ins.proponent)}`;
+      if (!groups.has(key)) groups.set(key, { proponent: ins.proponent, egCode: ins.egCode, people: new Map() });
+      const g = groups.get(key);
+      g.people.set(p.name, (g.people.get(p.name) || 0) + 1);
+    }
+  }
+  const splitProponents = [...groups.values()]
+    .filter((g) => g.people.size > 1)
+    .map((g) => ({
+      proponent: g.proponent,
+      egCode: g.egCode,
+      people: [...g.people.entries()].map(([name, count]) => ({ name, count })),
+    }));
+
+  const audit = assignment.sigPcsAudit || { dataRows: 0, ignoredInvalid: [], withoutTechnician: [], duplicates: [] };
+  const phaseSum = Object.values(byPhase).reduce((a, b) => a + b, 0);
+  const assignedUnique = assignedInSigPcs;
+  const phaseSumOk = assignedUnique === phaseSum;
+  const rowsSum = assignedUnique + audit.duplicates.length + audit.withoutTechnician.length + audit.ignoredInvalid.length;
+  const rowsSumOk = audit.dataRows === rowsSum;
+  if (!phaseSumOk) {
+    console.error(`Carga: instrumentos únicos (${assignedUnique}) ≠ soma por fase (${phaseSum}).`);
+  }
+  if (!rowsSumOk) {
+    console.error(`Carga: linhas de dados da SIG_PCS (${audit.dataRows}) ≠ únicos + duplicadas + sem técnica + ignoradas (${rowsSum}).`);
+  }
+  const invariantOk = phaseSumOk && rowsSumOk;
+
+  return {
+    people: all,
+    target,
+    totals: {
+      assignedInSigPcs,
+      byPhase,
+      withoutTechnician: withoutTechnicianList.length,
+      kitchensActive: all.reduce(
+        (sum, p) => sum + p.kitchens.formalizacao + p.kitchens.execucao + p.kitchens.prestacao, 0),
+    },
+    invariantOk,
+    phaseSumOk,
+    rowsSumOk,
+    rowsSum,
+    sigPcsAudit: audit,
+    capacityFallback: all.filter((p) => p.capacityFallback),
+    notFound,
+    withoutTechnicianList,
+    missingFromTeam: all.filter((p) => !p.inTeamSheet),
+    inactiveWithInstruments: all.filter((p) => !p.active && p.instruments.length > 0),
+    splitProponents,
+  };
 }
